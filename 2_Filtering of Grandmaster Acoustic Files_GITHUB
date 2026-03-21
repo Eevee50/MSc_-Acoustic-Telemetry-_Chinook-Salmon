@@ -1,0 +1,703 @@
+---
+title: "2_Filtering of Grandmaster"
+author: "Selena Carl"
+date: "2026-03-21"
+output: html_document
+---
+
+This Rmarkdown file is meant to be used to help combine ATS acoustic telemetry files based on locations and the parameters you desire to keep within the resulting combined excel file for your filtering and subsequent analysis. 
+
+Throughout this document I combined all my types of files, so the excel csv files from the stationary and mobile acoustic receivers I utilized in my masters project. 
+
+The following are the steps utilized to process the raw data files from the acoustic telemetry autonomous and mobile receivers. 
+1.	Removal of False Positives - False positives are erroneous signals decodes that can arise from multipaths (such as echoes from rocks, the stream bed, or the water surface), mimics (distorted transmissions) or environmental noise. As receiver data were stored in comma-separated value (CSV) format, a custom filtering workflow was therefore developed in R to process and clean the detection records.
+2.	A total of 83 raw detection files from both stationary and mobile receivers were processed using R to extract the tag code, release group, number of valid and filtered detections, and the time and date of the first and last detection. The data were joined with the list of tag codes provided by ATS. The following assumptions were followed to determine if a detection was a ‘true’ detection: 
+i.	The ping rate ranges between 4.5 - 5.5 seconds. Valid detections were defined as 5 or more detections of the same tag code on the same receiver within 165 s (2.75 min) (Pincock, 2012) and true detections codes must match those within our given tag code list from ATS.
+a.	We added a condition that if the second ping in a unique series is a false call, then the value of the first ping must also be a false detection call.
+
+b.	If a series of pings began with a false detection call and all other pings after it were true detection calls, then flip the value of the first false call to true. This would indicate that a fish left the area for a bit of time and then came back (i.e. the first call would be FALSE, and that one should be changed to TRUE)
+
+True detection calls positioned between two false detection calls are relabeled as false detections.
+
+
+d.	Look at the resulting true calls - are there a minimum of five in a row? If not, those true calls are changed to false calls.
+ii.	Generally, valid tag detections resulted in >15 detections whereas random noise detections produced <5. As a result, any tag encounter with <15 and >5 individual detections were reviewed carefully to confirm validity (i.e., repeating period matches narrow range centered around 5 s and detections are within a relatively short time frame of a few minutes).
+
+
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+First Load your necessary packages and set your working directory 
+
+```{r}
+
+# GrandMaster of Master files that combine EVERYTHING!!!!!~~
+ # ALL STATIONARY, MOBILE AND ALL LAKE AND RIVER FILES TOGETHER 
+#This file will be the main loop that we can utilize for joining the acoustic telemetry files 
+  #Can change the files that enter the loop with the all_csvs vector on line 19 (change whats in the brackets)
+    # to change the files we are bringing in, wether we are doing ATS filtered, raw, and if we want to seperate osoyoos, vaseux and the river. 
+
+#Master of Master Files _ Stationary_ Mobile _Osoyo_River_Vaseux
+### Master file creation file: 
+
+# library(dplyr)
+library(tidyverse) #package of packages that has useful for data wrangling tools
+library(janitor) # mainly one function - clean names
+library(lubridate) # package for specifying date formats, date column usually comes in as a character, but we want it as a number. 
+library(hms)
+options(digits.secs = 6) #something to adjust the milliseconds. include the milliseconds. 
+library(data.table)
+library(parallelly)
+library(parallel)
+setDTthreads(0)
+
+```
+
+
+
+# here we are combining all the files we want into one vector to be brought into the loop. 
+```{r}
+#name for master of master- Master of Master Files _ Stationary_ Mobile _Osoyo_River_Vaseux
+
+# List all CSV files in the "data" folder, listing their name, character vector of file names. 
+all_csvs <- list.files("Master of Master Files _ Stationary_ Mobile _Osoyo_River_Vaseux", pattern = ".csv", full.names = TRUE)
+
+#######
+```
+
+
+# we are starting the loop here to organize the files as some files have different lengths/ information one different lines. 
+#Names for locations can be changed to your location. 
+
+```{r}
+
+#**Start of loop**: 
+
+# For each of these files... #the start of the loop, use for for loopings, but lapply can be used like in this case here: 
+combined <- lapply(all_csvs, function(x) { # all files when put into the loop gets renamed x to be put through the loop. 
+  print(x)
+  
+  # Read in the second column of the file only, and locate the row number
+  # that contains the word "SiteName" (the row with the column headings)
+  csv <- fread(x, select = 2, fill = TRUE, header = FALSE) # read_ csv is tidyverse, a lot more flexibility in how the file is brought in compared to read.csv. col_select = 2 (takes the 2nd column in te dataset) 
+  csv_vector <- pull(csv, 1) # the pull function takes everything from a particular column and changes it from a dataframe to a vector
+  csv_start <- grep("SiteName", csv_vector)[1] - 1
+  
+  # then we pattern matched that whole vector to where the site name is.
+  # what is the position where the file data starts, that is what the filter at the end in the [] brackets are, and -1 and we are skipping 8 rows. so -1, so we minus 1 to skip everything before that. 
+  #grep is pattern matching, trying to find the pattern, gets me indices in that vector of where that pattern is matched. 
+  # so in this case is where the site name starts and we can see it starts at row 9, so we skip 9-1 = 8 rows we skip. 
+  
+  
+  
+  
+  # From the start row, read in a small subset of the data to get all of the
+  # column names. Some files contain two date columns; we will use the second
+  # column in those cases. Some files parse an extra, empty column, and we are
+  # only interested in columns up to the last column "Threshold". Get the column
+  # indices for each of the columns of interest
+  csv_head <- fread(x, skip = csv_start, nrows = 50, fill = TRUE, sep = ",", header = TRUE) # first reading in a small subset of rows, some of the files had two date time columns and we needed to get the positions of where those are. 
+  dt_names <- grep("DateTime", names(csv_head)) # finds the date time columns and gets the second one only and specifies how ever many more columns to pull. 
+  dt_position <- dt_names[length(dt_names)]
+  last_col <- grep("Longitude", names(csv_head)) # this defines the last column. so in the gps one just change the name andd adjust the number below. 
+  if(length(last_col) == 0) {
+    last_col <- grep("Threshold", names(csv_head))  #this creates a loop that of the last column for gps is empty, then take last column as threshold. 
+  }
+  sig_str_col <- grep("SigStr", names(csv_head))
+  cols_keep <- c(dt_position, dt_position + 1, sig_str_col:last_col) # always a certain amount of columns between date time and the last column of threshold. 
+  #cols keep is the positions of the columns we want to keep. 
+  
+  
+  
+  
+  # Read the data starting at the row we specify, and just the columns that we
+  # specify as well. Other parameters in the read_csv() function help to 
+  # silence the text output in the console. The clean_names() function helps
+  # to make R-friendly column names. The first and third columns are renamed
+  # to accommodate issues with some files calling those columns something else.
+  # Filtering is done on the tag_code column to remove column values of "TagCode",
+  # leaving just the tag codes. Dates and times are parsed properly, and custom 
+  # data types are applied for each of the other columns as well.
+  
+  csv_full <- fread(x, skip = csv_start, select = cols_keep, fill = TRUE, sep = ",", header = TRUE) %>% 
+    clean_names() %>% # gives the variable in r, r friendly names ( r doesn't like periods or spaces, so replaces everything with lower case and underscores.)
+    rename(date_time = 1) %>% 
+    drop_na(tag_code) %>% #drops n/a values from the tag codes column. 
+    filter(!tag_code %in% c("TagCode", "G72ffffff", ""), date_time != "#VALUE!") %>% # %in% with conjunction with the ! means this is not equal to either tag code or the g72fffffft thing.
+    mutate(receiver_type = ifelse(startsWith(basename(x), "Mobile"), "mobile", "stationary"),
+           receiver_id = ifelse(receiver_type == "stationary", ## sapply makes it a list, single square brakcet means extract from the list, the third 3 - hence the 3... lol. - extreme short hand, but works :)
+                                sapply(strsplit(basename(x), "_"), function(x) x[3]), "mobile"), #basenames = file path of the object we are loading in, just the file name. strsplit =function thatw ill split vector based on given charcter we gave it. which we gave it an _, so it splits the vector in multiple piece 
+           detection_site = case_when(
+             (grepl("A|B", receiver_id) & receiver_type == "stationary") ~ "1_vaseux_north", # can edit these 1_ vaseux_ north to anything, to make it pretty or leave... but can edit it. 
+             (grepl("C", receiver_id) & receiver_type == "stationary") ~ "2_vaseux_central",
+             (grepl("D|E", receiver_id) & receiver_type == "stationary") ~ "3_vaseux_south",
+             (grepl("F", receiver_id) & receiver_type == "stationary") ~ "4_osoyoos_inlet_river",
+             (grepl("G|H|I|J", receiver_id) & receiver_type == "stationary") ~ "5_osoyoos_north",
+             (grepl("K|L", receiver_id) & receiver_type == "stationary") ~ "6_osoyoos_north_central",
+             (grepl("M|N", receiver_id) & receiver_type == "stationary") ~ "7_osoyoos_narrows",
+             (grepl("O", receiver_id) & receiver_type == "stationary") ~ "8_osoyoos_south",
+             .default = NA),
+           detection_site = case_when(
+             (grepl("Vaseux", basename(x), ignore.case = TRUE) & grepl("North", basename(x), ignore.case = TRUE) & receiver_type == "mobile") ~ "1_vaseux_north",
+             (grepl("Vaseux", basename(x), ignore.case = TRUE) & grepl("Central", basename(x), ignore.case = TRUE) & receiver_type == "mobile") ~ "2_vaseux_central",
+             (grepl("Vaseux", basename(x), ignore.case = TRUE) & grepl("South", basename(x), ignore.case = TRUE) & receiver_type == "mobile") ~ "3_vaseux_south",
+             (grepl("Osoyoos", basename(x), ignore.case = TRUE) & grepl("North", basename(x), ignore.case = TRUE) & receiver_type == "mobile") ~ "5_osoyoos_north",
+             (grepl("Osoyoos", basename(x), ignore.case = TRUE) & grepl("Central", basename(x), ignore.case = TRUE) & receiver_type == "mobile") ~ "6_osoyoos_north_central",
+             (grepl("Osoyoos", basename(x), ignore.case = TRUE) & grepl("Narrows", basename(x), ignore.case = TRUE) & receiver_type == "mobile") ~ "7_osoyoos_narrows",
+             (grepl("Osoyoos", basename(x), ignore.case = TRUE) & grepl("South", basename(x), ignore.case = TRUE) & receiver_type == "mobile") ~ "8_osoyoos_south",
+             (grepl("River", basename(x), ignore.case = TRUE) & receiver_type == "mobile") ~ "9_river",
+             .default = detection_site
+           ),
+           location = case_when(
+             grepl("Vaseux", basename(x)) ~ "Vaseux",
+             grepl("Osoyoos", basename(x)) ~ "Osoyoos",
+             grepl("River", basename(x)) ~ "River",
+             .default = "NOCLUE"))
+  
+  # Some dates were not consistent (e.g.: ymd instead of mdy) - the next few lines
+  # will account for that and make those changes where needed
+  csv_full_date <- csv_full %>% # the filter is removing the rows that has 'tagcode in it or n/a which is dropped/ taken care of in the n/a bit above
+    mutate(  # changing column types, everything is brought int as characters first but we want it as numbers/ integers
+      date_time = mdy_hms(gsub("<1", "", date_time), quiet = TRUE),
+      sig_str = as.integer(sig_str),
+      threshold = as.integer(threshold)
+    )
+  
+  if(all(is.na(csv_full_date$date_time))) {
+    csv_full_date <- csv_full %>% # the filter is removing the rows that has 'tagcode in it or n/a which is dropped/ taken care of in the n/a bit above
+      mutate(  # changing column types, everything is brought int as characters first but we want it as numbers/ integers
+        date_time = ymd_hm(gsub("<1", "", date_time)),
+        sig_str = as.integer(sig_str),
+        threshold = as.integer(threshold)
+      )
+  }
+  
+  csv_full <- csv_full_date %>%  
+    mutate(date = date(date_time),
+           time = as_hms(date_time), .after = date_time,
+           file = x)
+  if(length(grep("longitude", names(csv_full))) == 0) {
+    csv_full <- csv_full %>%      # #This loop/ if function performs the function that if the longitude is last, then long and lat will have n/a values.
+      mutate(latitude = NA, longitude = NA)
+  } else {
+    ll_classes <- c(is.numeric(csv_full$latitude), is.numeric(csv_full$longitude))
+    if(!all(ll_classes)) {
+      csv_full <- csv_full %>% 
+        mutate(across(c(latitude, longitude), ~as.numeric(gsub("[^0-9.-]", NA, .x))))
+    }
+  }
+  return(csv_full)
+}) %>% rbindlist(use.names = TRUE)
+
+
+
+
+# The last part (do.call(rbind, .)) combines everything. This works because all
+# of the data that was read in share the same column names, positions, and types, 
+# allowing the rbind function to work on all the data. Last, write this to a 
+# file.
+
+# if we want the combined file: 
+# fwrite(combined, "combined.csv") # row.names = false (if we don't have this it will write first column as row names. so we have the first column already)
+
+```
+
+
+#Some troubleshooting steps if you want to know specific information per site before the filtering. if you dont want to know, can skip. 
+
+```{r}
+
+# Display a tally counting the sites (troubleshooting, but also has good info)
+combined %>% 
+  group_by(detection_site, location) %>% 
+  tally()
+
+
+# now because we've changed the f receiver to be it's own site, this is what the final result look slike;
+#A tibble: 13 × 3
+# Groups:   detection_site [13]
+#detection_site          location       n
+#<chr>                   <chr>      <int>
+# 1 1_vaseux_north          Vaseux   1423274
+# 2 2_vaseux_central        Vaseux    238495
+# 3 3_vaseux_south          Vaseux    120934
+# 4 4_osoyoos_inlet_river   Osoyoos    69491
+# 5 5_osoyoos_north         Osoyoos  3104900
+# 6 6_osoyoos_north_central Osoyoos    49498
+# 7 7_osoyoos_narrows       Osoyoos  1434275
+# 8 8_osoyoos_south         Osoyoos  1202004
+# 9 9_river                 River      54580
+
+
+
+```
+
+
+#So next step is to bring in your tag code list that you were given by ATS (or other telemetry provider) and combine it with your combined file you made above, this is a pre-filtering step to help remove any tag codes that don't correspond to your code list. We are doing an inner join here. 
+
+
+```{r}
+
+code_list <- fread("2024 JSATS Tag List May24_2024.csv") %>% #553 codes
+  janitor::clean_names() %>% 
+  rename(tag_code = full_id) # renamed this to have the regular name instead of full_id.... more r friendly
+
+P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas <- copy(combined)[code_list, on = .(tag_code = tag_code), nomatch = NULL] # inner join here.
+
+P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas %>% 
+  group_by(location, group) %>% 
+  tally()
+
+#here there are some detections where they shouldn't be, but thats because we havent yet filtered them out yet. 
+
+#fwrite(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas, "P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.csv") # row.names = false (if we don't have this it will write first column as row names. so we have the first column already)
+
+
+```
+
+
+
+#Another troubleshooting step. Here we are removing tags/ detections that are impossible/ can't have occured. In our case, we had an impassable barrier that Group b could not have bypassed upstream of their release site and above that barrier is Vaseux Lake. 
+
+
+```{r}
+ #Filter out some detections that just make no dang sense
+
+P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas[
+  , flt := fifelse(location == "Vaseux" & group == "B", F, T)]
+P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas <- P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas[flt == TRUE][, flt := NULL]
+
+#combined, left join keeps everything in combined and puts it into the code list. 
+
+# Join information:
+# right - join, stuff to the code list, keeps all stuff in the code list
+#full_join - 
+#inner join - is only matches 
+# diff between right and inner - some instances where there was a tag code that didn't match codes in the combined, so some n/a values, 
+# gets included in the right join, but not into the inner join. 
+
+```
+
+
+
+#Now we are on the filtering step. 
+
+
+```{r}
+P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas[, `:=` (
+  detection_number = as.integer(str_split_i(detection_site, "_", 1)),
+  unique_id = paste0(tag_number, "_", basename(file))
+)]
+
+
+setDTthreads(1L)
+cl <- makeClusterPSOCK(availableCores() / 2)
+invisible({clusterEvalQ(cl, {
+  library(data.table)
+  setDTthreads(2L)
+})})
+clusterExport(cl, "P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas")
+
+dat.s.list <- parLapplyLB(cl, unique(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas$unique_id), function(y) {
+  
+  # Print progress (takes a little while)
+  # w <- which(y == unique(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas$unique_id))
+  # if(w %% 100 == 0 | w == length(unique(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas$unique_id))) {
+  #   print(paste(w, "of", length(unique(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas$unique_id))))
+  # }
+  
+  # Add difftime, detected, and row_id columns with data.table
+  P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub <- P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas[unique_id == y, ][order(date_time)][, dtime := c(0, diff(date_time, units = "secs"))]
+  P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub[, `:=` (
+    detected = fcase(
+      between(dtime, 4.5, 165), TRUE, # following pincock 2012, 30 x the delay (4.5 - 5.5 seconds is 135 - 165 so the dtection window is 165 seconds.)
+      #between(dtime, 9, 11), TRUE,
+      #between(dtime, 13.5, 16.5), TRUE,
+      #between(dtime, 18, 22), TRUE,
+      default = FALSE
+    ),
+    row_id = seq_len(nrow(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub))
+  )]
+  
+  
+  
+  
+  # If the second ping is FALSE, then also change the first ping to FALSE,
+  # or change single detections to FALSE
+  # this line is saying if it's 5 or more detections it's true and if it's smaller it's false.
+  P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub[1, detected := fifelse((!P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub[2, detected]) | (nrow(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub) == 2), FALSE, TRUE)]
+  if(nrow(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub) < 5) {
+    P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub[, detected := FALSE]
+  }
+  
+  # Identify which rows have false detections. We will iterate through these
+  # rows to determine if changes need to be made based on some criteria
+  P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub.false <- P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub[detected == FALSE, row_id]
+  
+  for(x in P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub.false) {
+    
+    # If there is a false call and all other detections after it are true,
+    # then flip the value of the false call to true. This would indicate that
+    # a fish left the area for a bit of time and then came back (i.e.: the
+    # first call would be FALSE, and we want that one changed to TRUE)
+    P_Grandmaster_Mobile_Stationary_Riv_Oso_Vaslice <- P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub[row_id %in% (x + 1):(x + 5), detected]
+    if(all(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vaslice) & length(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vaslice)) {
+      P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub[x, detected := TRUE]
+    }
+    # Label detections as FALSE if a TRUE falls between two FALSE calls
+    if(any(!P_Grandmaster_Mobile_Stationary_Riv_Oso_Vaslice)) {
+      last_f <- max(which(!P_Grandmaster_Mobile_Stationary_Riv_Oso_Vaslice))
+      P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub[x:(x + last_f), detected := FALSE]
+    }
+  }
+  
+  # Now look at the TRUE calls - are there enough TRUE's in a row? If not,
+  # flip those calls to FALSE
+  P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub.true <- P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub[detected == TRUE, row_id]
+  for(x in P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub.true) {
+    P_Grandmaster_Mobile_Stationary_Riv_Oso_Vaslice <- P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub[
+      row_id %in% c((x - 5):(x - 1), (x + 1):(x + 5)), detected]
+    
+    if(!grepl(paste(rep(TRUE, 4), collapse = " "), paste(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vaslice, collapse = " "))) {
+      P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub[x, detected := FALSE]
+    }
+  }
+  
+  return(P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.sub)
+})
+
+
+stopCluster(cl)
+
+
+```
+
+
+
+#Now we can combine that list into a single table to see the ratio of false and true detections and if we want to remove those false detections, we can. (I do). 
+
+```{r}
+# Combine the list into a single table
+dat.s <- rbindlist(dat.s.list)   ###** we can save this if we want too*#
+
+# See the ratio of false to true detections
+table(dat.s$detected)
+
+#with 5 minimum detections:
+# FALSE    TRUE 
+# 133446 3113463 
+# > 
+
+#if you want to filter out the falses and just have the trues use this next line: 
+dat.t <- filter(dat.s, detected == TRUE)
+#ca save this as a new one too
+
+#to check if it worked: 
+table(dat.t$detected) #TRUE - 3137505 
+# sure did. 
+
+
+#See how many tags per group: 
+
+dat.t %>% 
+  group_by(detection_site, group) %>% 
+  tally()
+
+#with 5 minimum detections: 
+tally()
+# A tibble: 10 × 3
+# Groups:   detection_site [9]
+# detection_site          group       n
+# <chr>                   <chr>   <int>
+#   1 1_vaseux_north          A      939355
+# 2 2_vaseux_central        A      147647
+# 3 3_vaseux_south          A        7417
+# 4 4_osoyoos_inlet_river   B       53338
+# 5 5_osoyoos_north         B     1948870
+# 6 6_osoyoos_north_central B        6886
+# 7 7_osoyoos_narrows       B        2422
+# 8 8_osoyoos_south         B         562
+# 9 9_river                 A        3791
+# 10 9_river                 B        3175
+# > 
+
+
+
+#how many tags were kept in total: 
+
+unique(dat.t$tag_code)
+
+# Look at some areas in Osoyoos with fish from release group A
+aaa <- dat.t[location == "Osoyoos" & group == "A"]
+length(unique(aaa$tag_number))
+
+View(aaa %>% 
+  group_by(tag_number, detection_site) %>% 
+  tally())
+
+#w/ min 5 detections:
+dat.t %>%
+  distinct(tag_code, group) %>%
+  count(group)
+#1:      A   246
+#2:      B   191
+
+
+length(unique(dat.t$tag_code))
+#437
+
+#547- 437 # 110 tags missing # at 5 minimum detections. 
+
+## how to see which tags are in the datfile: 
+  #aaa <-P_Grandmaster_Mobile_Stationary_Riv_Oso_Vas [detection_site == "1_vaseux_north" & groupb] # or some shit. 
+
+# Write all the data to a file
+fwrite(dat.t, "P__Ultimate_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.csv") # row.names = false (if we don't have this it will write first column as row names. so we have the first column already)
+
+
+```
+
+
+#The following are options for plots: 
+
+
+
+```{r}
+#makign stacked bar plot: 
+
+# Load the data
+dat <- fread("P__Ultimate_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.csv")
+
+# we want to see how many unique tags were detected right after release/ on release per group: 
+
+
+dat %>%
+  filter(date == as.Date("2024-05-25")) %>%
+  group_by(group) %>%
+  summarise(
+    n_unique_tags = n_distinct(tag_code),
+    .groups = "drop"
+  )
+
+#on release day:
+# A tibble: 2 × 2
+# group n_unique_tags
+# <chr>         <int>
+# 1 A               237
+# 2 B               151
+
+dat%>%
+  distinct(tag_code, group) %>%
+  count(group)
+#1:      A   246
+#2:      B   191
+
+
+# Select needed columns, add detection number and unique_id columns
+dat.s <- dat[, c("date_time", "file", "group", "receiver_type", "detection_site", "tag_number", "detected")][, `:=` (
+  detection_number = as.integer(str_split_i(detection_site, "_", 1)),
+  unique_id = paste0(tag_number, "_", basename(file))
+)]
+
+
+
+
+### now we can begin again. 
+
+
+# Remove detection number 8 (rivers), and select tag_number, detection_number,
+# and detected columns. Only keep unique entries of this. 
+# NOTE: this includes both mobile and stationary receivers!
+#If you want to filter out (i.e., exclude) a specific tag number from your dataset, you can just add a condition to your existing filter using !=.
+
+excluded_test_tags <- c(550,553)
+dat.detected <- unique(dat.s[detected == TRUE & detection_number < 9 & !(tag_number %in% excluded_test_tags), 
+                             c("tag_number", "detection_number", "detected")])
+
+
+
+# create the dummy dataset with the 0 detections (FALSE)
+
+# if your tags are literally 1–548 (adjust if needed)
+released_tags_A <- 1:273
+released_tags_B <- 274:547   # change if your numbering differs
+
+released_tags <- c(released_tags_A, released_tags_B)
+
+dat.dummy <- expand.grid(
+  tag_number = released_tags,
+  detection_number = 1:8,
+  detected = FALSE
+)
+
+#expand. grid - super useful as it creates a unqiue combinatin of things you feed it very quickly)
+#we want tag nmbers 1 through 500 and blah for every single tag site. thats 547 X 7 tag sites = whatever # of rows, this is a dummy dataframe and we give it value of 0 for each row
+# what will happen we merge the unique and dummy and then we overwrite the dummy with the unique, where ever there is a matching combo of tag id and detection site, we keep the unique dataset row, 
+# everywhere where there is no match, we keep the dummy dataset, that way we can say whether a tag was detected or not at each detection site. 
+
+#now we take dat.detected and the dummy, we have exactly the same columns (detect and other ones) and now we overlay/ join them using rows_upsert... 
+
+dat.realdet <- rows_upsert (x = dat.dummy, y = dat.detected, by = c("tag_number", "detection_number")) %>% # overwriting x with y by specified variables. 
+  mutate(release_location = factor(ifelse(tag_number < 274, 1, 2)),
+         detection_number = factor(detection_number)) %>% 
+  # filter(tag_number < 550) %>% 
+  arrange(tag_number, detection_number) # need arrangement for fitting lines between jittered points.
+
+#I want to swave this dat. realdet bit (for cjs on mark/ capture hsitory)
+#write.csv(dat.realdet, "rudemantary_long_capthist_july_2025.csv", row.names = FALSE)
+
+
+
+# Create a dataframe with only detections shown
+dat.realdet_T <- dat.realdet %>%
+  filter(detected)
+
+# Specify jitter type
+jitter <- position_jitter(width = 0.25, height = 0, seed = 123)
+# jitter <- position_jitterdodge(jitter.width = 0.25, jitter.height = 0, seed = 123)
+
+
+
+#trying to make the proportion plot: 
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(scales)
+
+
+# 1) Summarize unique tags per site and release group
+data_summary <- dat.realdet_T %>%
+  group_by(detection_number, release_location) %>%
+  summarise(unique_tags = n_distinct(tag_number), .groups = "drop") %>%
+  mutate(
+    ReleaseGroup = ifelse(release_location == 1, "A", "B"),
+    detection_number = as.character(detection_number)
+  )
+
+# 2) TRUE release totals (DENOMINATORS)
+# 2) Add explicit "release" rows (FORCES 100%)
+release_rows <- tibble::tibble(
+  detection_number = c("RL1", "RL2"),
+  ReleaseGroup     = c("A", "B"),
+  unique_tags      = c(273, 274)
+)
+
+data_summary2 <- bind_rows(data_summary, release_rows) %>%
+  # if RL1/RL2 already existed somehow, keep the max (ensures 273/274 win)
+  group_by(detection_number, ReleaseGroup) %>%
+  summarise(unique_tags = max(unique_tags), .groups = "drop")
+
+# 3) Map your detection_number values to the labels you want on the y-axis
+#    (edit detection_number values here if your coding differs)
+site_key <- tibble::tribble(
+  ~ReleaseGroup, ~detection_number, ~DetectionSite,
+  "A", "RL1", "Release (A)",
+  "A", "1",   "1. Vaseux North",
+  "A", "2",   "2. Vaseux Central",
+  "A", "3",   "3. Vaseux South",
+  "B", "RL2", "Release (B)",
+  "B", "4",   "4. Osoyoos River Inlet",
+  "B", "5",   "5. Osoyoos North",
+  "B", "6",   "6. Osoyoos North Central",
+  "B", "7",   "7. Osoyoos Narrows",
+  "B", "8",   "8. Osoyoos South"
+)
+
+plot_df <- data_summary2 %>%
+  # make sure detection_number is character so it joins cleanly
+  mutate(detection_number = as.character(detection_number)) %>%
+  left_join(site_key, by = c("ReleaseGroup", "detection_number")) %>%
+  left_join(totals, by = "ReleaseGroup") %>%
+  mutate(
+    prop = unique_tags / total_tags,
+    prop_lab = percent(prop, accuracy = 0.1)
+  ) %>%
+  # keep only rows you’ve named in site_key (avoids stray sites)
+  filter(!is.na(DetectionSite)) %>%
+  # order exactly like the figure (top to bottom)
+  mutate(
+    DetectionSite = factor(
+      DetectionSite,
+      levels = rev(c(
+        "Release (A)",
+        "1. Vaseux North",
+        "2. Vaseux Central",
+        "3. Vaseux South",
+        "Release (B)",
+        "4. Osoyoos River Inlet",
+        "5. Osoyoos North",
+        "6. Osoyoos North Central",
+        "7. Osoyoos Narrows",
+        "8. Osoyoos South"
+      ))
+    )
+  )
+
+# 4) Plot: bar = unique tags, dot at bar end, % label, top axis = proportion
+# Use a single scaling constant for the top axis (works great since totals ~273/274)
+max_total <- max(plot_df$total_tags, na.rm = TRUE)
+
+stacked_1 <- ggplot(plot_df, aes(x = unique_tags, y = DetectionSite, fill = ReleaseGroup)) +
+  geom_col(width = 0.75) +
+  geom_point(aes(x = unique_tags), colour = "black", size = 3) +
+  geom_text(aes(x = unique_tags, label = prop_lab),
+            hjust = -0.15, size = 5, colour = "black") +
+  scale_fill_manual(
+    values = c("A" = "hotpink1", "B" = "steelblue1"),
+    name = "Release Group"
+  ) +
+  scale_x_continuous(
+    name = "Unique Tags",
+    expand = expansion(mult = c(0, 0.18)),
+    sec.axis = sec_axis(
+      trans = ~ . / max_total * 100,
+      name = "Proportion of Fish Detected (dot)",
+      breaks = c(0, 50, 100),
+      labels = function(x) paste0(x, "%")
+    )
+  ) +
+  labs(y = "Detection Site") +
+  theme_minimal(base_size = 12) +
+  theme(
+    panel.grid.major.y = element_blank(),
+    legend.position = "right",
+    plot.margin = margin(t = 25, r = 80, b = 10, l = 10, unit = "pt"),
+    plot.title   = element_text(size = 28, face = "bold", hjust = 0.5),
+   axis.title.x = element_text(size = 24, face = "bold"),
+   axis.title.y = element_text(size = 24, face = "bold"),
+   axis.text.x  = element_text(size = 20),
+   axis.text.y  = element_text(size = 20),
+   legend.title = element_text(size = 22, face = "bold"),
+   legend.text  = element_text(size = 20), 
+      )
+stacked_1
+
+
+
+ggsave("Stacked_Bar Plot with proportions_Feb 24, 2026.png", stacked_1, width = 13, height = 10, units = "in", bg = "white")
+
+#I always add the date in the figures in case something changes. 
+```
+
+#Another table/ csv i made so i can export counts and proportions: 
+
+```{r}
+
+
+#table i can export for coutns and proportions
+tag_summary <- plot_ready %>%
+  filter(!is.na(detection_number)) %>%   # drop Release rows if you want only sites
+  select(release_location, detection_number, site_label, n_tags, n_released, prop) %>%
+  arrange(release_location, detection_number)
+
+tag_summary
+# write.csv(tag_summary, "unique_tags_detected_by_site_and_group.csv", row.names = FALSE)
+
+
+```
+
