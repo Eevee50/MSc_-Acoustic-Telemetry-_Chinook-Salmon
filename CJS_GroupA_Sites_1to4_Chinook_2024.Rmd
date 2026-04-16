@@ -1,0 +1,946 @@
+---
+title: "CJS_GroupA_Chinook_2024"
+author: "Selena Carl"
+date: "2025-09-09"
+output: html_document
+---
+
+#Last edited: Feb 4th, 2026
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+#This document is based off a CJS Analaysis performed by Elinor McGrath from ONA. 
+
+Here is how I perform CJS analysis in R w/ RMark.
+
+## first things first load in Tidyverse and RMark packages.
+
+```{r}
+
+library(tidyverse)
+library(dplyr)
+
+
+library(RMark)
+
+```
+
+Set Your working directory
+
+```{r}
+setwd("C:/Users/carls/Thompson Rivers University/Carl_MSc_Chinook-O365 - DATA_and_Analysis/5_CJS Analysis") 
+#or wherever your files are kept. 
+```
+
+
+#*********Load data in capture history file***************************
+
+```{r}
+#when you start fresh, you want to remove/ clean up your environment. 
+
+cp_groupA <- read.csv(file.choose())
+  #caphista_1to4
+  #we ar epicking the full one as this data file has only the reach 1 --> 4 on it.
+  #picked cathist1to4 # for the combined mobile and autonomous. 
+# for the one with just the info for the autonomous ones: 
+
+str(cp_groupA)
+
+view(cp_groupA) # we have tag number, ch and group.
+#table(cp_groupA)
+
+```
+
+
+
+
+#*********format data in capture history file***************************
+
+```{r}
+
+### VERY IMPORTANT ch column needs to be coded as a character value.
+cp_groupA$ch = as.character(cp_groupA$ch)
+
+str(cp_groupA) #use to check structure of the data frame
+
+
+# if there are any grouping variables, they have to be factors, but in my case here I don't have any.
+#grouping variables have to be factors
+#Capture_hist_2024_points$group <- factor(Capture_hist_2024_points$group,
+#                                   levels = c("A", "B"),
+ #                                  labels = c("A", "B"))
+
+```
+
+
+
+
+#*************set design data and process data for mark-recapture models ******************************```
+```{r}
+
+# RMark operates using design data and process data to link each individual to its capture history for use in MARK
+
+cp_groupA.proc <- process.data(cp_groupA,
+                              #groups = "group",#adjust based on what groups you want to see survival for, don't have grouping factor here though. 
+                              model = "CJS",
+                              begin.time = 1)
+
+cp_groupA.ddl <- make.design.data(cp_groupA.proc)
+
+
+
+```
+
+
+#*************define phi (survival) and p (detection probability) for different model runs ******************************```
+# Parameter formulas (analogues of Phi.route/week/etc.)
+# ===========================
+
+```{r}
+
+# constant survival and p
+#Phi.const <- list(formula = ~1) # removing (oct 16)
+p.const_A <- list(formula = ~1)
+
+
+# time-varying survival and p
+Phi.time_A <- list(formula = ~time) # sets survival to vary with time (or detection site, in our case)
+p.time_A <- list(formula = ~time) # sets detection to vary with time (or detection site, in our case) 
+
+
+# In the intiial dataset,we don't have group effects, so can comment out all the group stuff. 
+
+#survival and p vary by group
+#Phi.group=list(formula=~group)
+#p.group=list(formula=~group)
+
+# additive time + group
+#Phi.tg    <- list(formula = ~time + group)   
+#p.tg      <- list(formula = ~time + group)
+
+
+#varies by time differently for each group # interaction formula
+#Phi.t_rel <- list(formula = ~ time * group)  # Φ 
+#p.t_rel   <- list(formula = ~ time * group)  # p varies by time differently for each group, interaction formula
+
+# remove any group/interaction formulas so create.model.list won't see them
+#for (obj in c("Phi.group","p.group","Phi.tg","p.tg","Phi.t_rel","p.t_rel")) {
+#  if (exists(obj, inherits = TRUE)) rm(list = obj, inherits = TRUE)
+#}
+
+```
+
+
+
+
+#************Create a list of CJS models and run them in all configurations******************
+
+```{r}
+##**run all possible models and get aic and best model*: 
+# : wrapper & model selection table (running all the models together)
+cp_groupA.list <- create.model.list("CJS")
+
+cp_groupA.results <- mark.wrapper(cp_groupA.list,
+                                 data = cp_groupA.proc, ddl=cp_groupA.ddl, delete = FALSE)
+
+
+
+
+# AIC table:
+cp_groupA.results                      # prints nicely
+
+
+ 
+
+
+#          model    npar  AICc      DeltaAICc   weight   #Interpretation
+
+#1	Phi(~time)p(~1)	  5	  665.6092      0	     0.8197715	      # this was the best supported model before i removed the last 3 detection sites where none were detection - Survival varies among intervals, while detection remains constant. (high support)
+
+#2	Phi(~time)p(~time)8	668.6388    	3.0296  	0.1802285	  #Both survival and detection vary with time. (Weak support)
+
+
+
+
+
+```
+#delta aic shws a favoritism to the mdoel 2 
+with each parameter we add, we automatically punish that model by 2 aic points, when we allow phit o vary by time and det probability
+survival is varying by site (although it says by time) going from estimating 1 to 4 parameters, so adding 3 more paramters than the oher model, time and 
+
+
+look at teh npar for the aprameters being tested - so if we look at the models, odel 4 actualtl fits better than 3, but it's being penalzied due to the 3 extra paramters there. 
+the more paramters we have the better the models fit, but you can over fit and you are too specific. 
+
+
+
+Takeaways
+
+
+The top two models are within ΔAICc ≈ 2.82, so model 2 and model 3 are both well supported, though model 2 clearly performs better.
+
+Model 2 (Φ(~1) p(~time)) indicates that survival is constant across intervals, while detection probability varies over time.
+
+Model 3 (Φ(~time) p(~1)) suggests the opposite — survival varies by interval, but detection remains constant.
+
+Their AICc weights are 0.771 vs. 0.188, giving an evidence ratio of roughly 4.1:1 in favor of model 2.
+That represents stronger support for constant survival with time-varying detection.
+
+In short:
+  Detection probability changes across occasions, but survival appears relatively stable across the study period — suggesting consistent survival among reaches, with some temporal variation in detectability (likely due to environmental or operational differences among sampling events).
+
+
+
+
+Script addition: January 24th, 2026- Goodness of fit tests: 
+ results: a dataframe giving chi-square, degrees of freedom and P value for TEST2, TEST3 and total of tests
+
+Arguments
+data	:processed RMark data
+invisible	:if TRUE, RELEASE run window is hidden from view
+title	: title for output
+view: if TRUE, shows release output in a viewer window
+
+
+```{r}
+release.gof(cp_groupA.proc, invisible = TRUE, title = "Release-gof", view = TRUE)
+```
+
+
+
+
+
+
+```{r}
+# =========================
+# Plot best model: Phi(~time)p(~1)
+# =========================
+# # =========================
+## =========================
+
+# =========================
+library(RMark)
+library(dplyr)
+library(ggplot2)
+
+# 1) Pick the best model from the mark.wrapper() results
+tabA      <- cp_groupA.results$model.table
+best_run  <- as.integer(rownames(tabA)[which.min(tabA$AICc)])
+best      <- cp_groupA.results[[best_run]]   # fitted 'mark' object
+
+cat("Picked model run:", best_run, "\n")
+cat("Phi formula:", deparse(best$model.parameters$Phi$formula), "\n")
+cat("p   formula:", deparse(best$model.parameters$p$formula),  "\n")
+
+# 2) Pull real-parameter estimates and parse the 't#' index from row names
+reals <- best$results$real
+rn    <- rownames(reals) # this shows us the row names for the reals bit above, which includes the p time 2 stuff
+
+# --- Φ (interval survival): rows look like "... t1", "... t2", ..., one less than p occasions
+# --- pull real table / rownames
+reals <- best$results$real
+rn    <- rownames(reals)
+
+# ---------- Φ (interval survival): use t index 1..4, label as the "ending" detection site 4..7
+phi_idx <- grepl("^Phi\\b", rn)
+phi <- data.frame(
+  t         = as.integer(sub(".* t(\\d+).*", "\\1", rn[phi_idx])),
+  estimate  = as.numeric(reals[phi_idx, "estimate"]),
+  lcl       = as.numeric(reals[phi_idx, "lcl"]),
+  ucl       = as.numeric(reals[phi_idx, "ucl"]),
+  parameter = "Phi",
+  check.names = FALSE
+) |>
+  dplyr::filter(!is.na(t)) |>
+  dplyr::arrange(t) |>
+  dplyr::group_by(t) |>
+  dplyr::summarise(
+    estimate  = dplyr::first(estimate),
+    lcl       = dplyr::first(lcl),
+    ucl       = dplyr::first(ucl),
+    parameter = dplyr::first(parameter),
+    .groups   = "drop"
+  )
+
+# map t = 1..4 to detection sites 1...4
+phi_site_labels <- c("1","2","3","4")
+phi$det_site <- factor(phi_site_labels[phi$t], levels = phi_site_labels)
+
+# ---------- p (detection): use the RAW t index (no -1), keep t2..t5, label as sites 1-->4
+# ---------- p is constant (p ~ 1): replicate the same estimate at all sites ----------
+# Grab the first p row from the real-parameter table
+p_rows <- grepl("^p\\b", rn)
+stopifnot(any(p_rows))  # sanity check
+
+p_first <- best$results$real[p_rows, c("estimate","lcl","ucl")][1, , drop = FALSE]
+
+# build one row per detection site (1..4), all with the same p and CI
+p_site_labels <- c("1","2","3","4")
+p <- data.frame(
+  det_site = factor(p_site_labels, levels = p_site_labels),
+  estimate = rep(p_first$estimate, length(p_site_labels)),
+  lcl      = rep(p_first$lcl,      length(p_site_labels)),
+  ucl      = rep(p_first$ucl,      length(p_site_labels)),
+  parameter = "p",
+  check.names = FALSE
+)
+
+
+# ---------- combine and plot (use det_site for x)
+plotdf <- dplyr::bind_rows(
+  dplyr::select(phi, parameter, det_site, estimate, lcl, ucl),
+  dplyr::select(p,   parameter, det_site, estimate, lcl, ucl)
+)
+
+ga<- ggplot2::ggplot(plotdf, ggplot2::aes(x = det_site, y = estimate)) +
+  ggplot2::geom_errorbar(ggplot2::aes(ymin = lcl, ymax = ucl), width = 0.18) +
+  ggplot2::geom_point(shape = 15, size = 2.7) +
+  ggplot2::scale_y_continuous(limits = c(0, 1)) +
+  ggplot2::labs(
+    title = "Group A — CJS estimates (best model: \u03A6~time, p~1)",
+    x = "Detection Sites",
+    y = "Estimate"
+  ) +
+  ggplot2::facet_wrap(~parameter, scales = "free_y") +
+  ggplot2::theme_minimal(base_size = 13)
+
+
+
+ga <- ga +
+  geom_hline(
+    data = p[1, ],  # one row with the p value
+    aes(yintercept = estimate),
+    linetype = "dashed", linewidth = 0.4, color = "grey40"
+  )
+
+print(ga)
+
+#don't need to save every time. so comment out when you have your plot and only bring in when you need to make an adjustment. 
+ggsave("Group A — CJS real-parameter estimates (best model).png", ga, width = 7, height = 4, dpi = 300, units = "in", bg = "white")
+
+```
+Here’s how to read that figure and what it’s saying.
+
+What the panels/axes mean
+
+Model: best model is Φ ~ time, p ~ 1.
+
+Φ(t) = apparent survival between consecutive occasions (here: between downstream endpoints).
+
+p = detection probability at an occasion. With p ~ 1, the model says p does not vary across sites.
+
+Left panel (p): per-occasion detection probability. Because p is constant in the model, it’s the same value at all sites; you’re just seeing that estimate with its 95% CI (your plotting code shows it once at x = 1). The value looks ~0.98–1.00, i.e., very high detection.
+
+Right panel (Φ): interval (reach) survival for each downstream step (1→2, 2→3, 3→4, …). The x-axis labels “Detection site (1–4)” are shorthand for the interval ending at that site (e.g., Φ at x=1 is survival from the previous occasion to site 1).
+
+What the results are telling you
+
+Detection is near perfect. With p ~ 1 and an estimate ≈ 0.98–1.00, missed detections are unlikely to be driving patterns.
+
+Survival declines downstream. Φ estimates step down across the four intervals (about ~0.55, ~0.45, ~0.30, then ~0.00 in the last interval in your plot).
+
+This means fewer fish make it through each successive interval.
+
+The last interval’s Φ is ~0 with a CI touching 0—this often happens when no (or almost no) fish were detected at the final site (boundary estimate); it can also reflect a fixed value if MARK had to fix it due to non-identifiability.
+
+Uncertainty: The vertical bars are 95% CIs. Where they’re wider, information is thinner (fewer detections, more variance).
+
+How to say it (talking points / caption)
+
+“Using a Cormack–Jolly–Seber model with time-varying survival and constant detection (Φ~time, p~1), we estimated very high detection probability (~0.99), indicating receivers effectively detected tagged fish at each site.
+
+Interval survival (Φ) decreased downstream, from ~0.55 at the first interval to ~0.30 by the third, and approached zero in the final interval, implying strong downstream attrition.
+
+Because p was high and constant, the decline in detections across sites is unlikely to be due to missed detections and more consistent with true losses (mortality or permanent emigration).
+
+Error bars show 95% CIs; wider intervals reflect limited data in later reaches.”
+
+(Optional nuance) “Apparent survival combines true survival and permanent emigration; fish leaving the sampling frame are indistinguishable from mortality.”
+
+
+
+
+Quick checks you might run
+
+Boundary/fixed estimates in the last interval? Look for fixed in the real-parameter table or ddl$Phi$fix.
+
+Counts by interval: very low detections at the farthest site can force Φ to 0 with narrow CIs on the boundary.
+
+to pull exact numbers/ the table for the phi and p values: 
+```{r}
+#just take a look at the phi and p dataframes we made in order tomake the plot: 
+
+view(plotdf) # this shows us the exact values for the estimatese used. 
+```
+
+
+
+
+
+
+
+
+
+Looking into the Confidence intervals: 
+```{r}
+table_of_detections <- table(cp_groupA$ch)
+print(table_of_detections)
+
+```
+
+
+
+
+
+##### Okay. 
+
+# now I want to try to graph cumulative survival under the best model of phi (~time)p(~1)
+
+
+```{r}
+
+# =========================
+# Group A — 
+# =========================
+library(dplyr)
+library(ggplot2)
+library(stringr)
+
+# ---- pick second-best model
+aic_vals <- sapply(cp_groupA.results, function(m) if (inherits(m,"mark")) m$results$AICc else Inf)
+ord_idx  <- order(aic_vals)
+fit      <- cp_groupA.results[[ord_idx[2]]]
+ddl      <- cp_groupA.ddl
+
+cat("Using model:", names(cp_groupA.results)[ord_idx[2]], "\n")
+cat("Phi:", deparse(fit$model.parameters$Phi$formula), " | p:", deparse(fit$model.parameters$p$formula), "\n")
+
+# ---- helper
+logit    <- function(p) log(p/(1-p))
+invlogit <- function(x) 1/(1+exp(-x))
+
+# ---- get Φ design & betas
+form_phi <- fit$model.parameters$Phi$formula
+dd_phi   <- if (!is.null(fit$design.data$Phi)) fit$design.data$Phi else ddl$Phi
+X_phi    <- model.matrix(form_phi, data = dd_phi)
+
+be       <- fit$results$beta
+rn_beta  <- rownames(be)
+phi_idx  <- if (length(rn_beta)) grepl("^Phi:", rn_beta) else logical(0)
+beta_hat <- if (length(phi_idx)) be$estimate[phi_idx] else numeric(0)
+
+V        <- fit$results$beta.vcv
+V_phi    <- if (length(phi_idx)) V[phi_idx, phi_idx, drop = FALSE] else matrix(numeric(0), 0, 0)
+
+# ---- real-parameter table rows for Φ (used for fallback and ordering)
+reals <- fit$results$real
+rn    <- rownames(reals)
+phi_rows <- grepl("^Phi", trimws(rn))
+phi_tab <- tibble(
+  time_raw = suppressWarnings(as.integer(sub(".* t(\\d+).*", "\\1", trimws(rn[phi_rows])))),
+  est = as.numeric(reals[phi_rows, "estimate"]),
+  lcl = as.numeric(reals[phi_rows, "lcl"]),
+  ucl = as.numeric(reals[phi_rows, "ucl"])
+) %>%
+  filter(!is.na(time_raw)) %>%
+  arrange(time_raw) %>%
+  group_by(time_raw) %>%
+  summarise(est = first(est), lcl = first(lcl), ucl = first(ucl), .groups = "drop")
+
+# ---- order by time and keep one per interval
+time_num <- suppressWarnings(as.numeric(as.character(dd_phi$time)))
+if (all(is.na(time_num))) time_num <- seq_len(nrow(dd_phi))
+ord            <- order(time_num)
+uniq_time_ord  <- !duplicated(time_num[ord])
+time_ord       <- sort(unique(time_num))
+
+# ---- try MVN simulation on betas (proper covariance)
+set.seed(42)
+n_sim <- 10000
+use_fallback <- FALSE
+phi_draws_int <- NULL
+
+if (length(beta_hat) && ncol(X_phi) == length(beta_hat) && all(is.finite(diag(V_phi)))) {
+  # clean/repair covariance if needed
+  V_phi[!is.finite(V_phi)] <- 0
+  V_phi <- (V_phi + t(V_phi)) / 2
+  ok <- TRUE
+  try({
+    beta_draws <- MASS::mvrnorm(n = n_sim, mu = beta_hat, Sigma = V_phi)
+    eta_draws  <- X_phi %*% t(beta_draws)
+    phi_draws  <- plogis(eta_draws)
+    # respect fixed rows if present
+    if ("fix" %in% names(dd_phi) && any(!is.na(dd_phi$fix))) {
+      fixed_rows <- which(!is.na(dd_phi$fix))
+      if (length(fixed_rows)) {
+        phi_draws[fixed_rows, ] <- matrix(dd_phi$fix[fixed_rows],
+                                          nrow = length(fixed_rows), ncol = n_sim)
+      }
+    }
+    phi_draws_int <- phi_draws[ord, , drop = FALSE][uniq_time_ord, , drop = FALSE]
+  }, silent = TRUE)
+}
+
+# ---- fallback: simulate each interval independently from its 95% CI on logit scale
+if (is.null(phi_draws_int)) {
+  use_fallback <- TRUE
+  # align real table to time_ord
+  R <- phi_tab[match(time_ord, phi_tab$time_raw), c("est","lcl","ucl")]
+  # clamp & derive mu,se
+  z <- qnorm(0.975)
+  est2 <- pmin(pmax(R$est, 1e-6), 1-1e-6)
+  lcl2 <- pmin(pmax(R$lcl, 1e-6), 1-1e-6)
+  ucl2 <- pmin(pmax(R$ucl, 1e-6), 1-1e-6)
+  mu   <- logit(est2)
+  se   <- (logit(ucl2) - logit(lcl2)) / (2*z)
+  se[!is.finite(se)] <- 0
+
+  phi_draws_int <- sapply(seq_along(mu), function(i) invlogit(rnorm(n_sim, mu[i], se[i])))
+  if (is.vector(phi_draws_int)) phi_draws_int <- matrix(phi_draws_int, ncol = 1)
+  phi_draws_int <- t(phi_draws_int)  # [intervals x sims]
+}
+
+# ---- point estimates (real Φ per interval in time order)
+# from betas if available, else from real table
+if (length(beta_hat) && ncol(X_phi) == length(beta_hat)) {
+  eta_hat <- as.vector(X_phi %*% beta_hat)
+  phi_hat <- plogis(eta_hat)
+  if ("fix" %in% names(dd_phi) && any(!is.na(dd_phi$fix))) {
+    fixed_rows <- which(!is.na(dd_phi$fix))
+    phi_hat[fixed_rows] <- dd_phi$fix[fixed_rows]
+  }
+  phi_hat_int <- phi_hat[ord][uniq_time_ord]
+} else {
+  phi_hat_int <- phi_tab$est[match(time_ord, phi_tab$time_raw)]
+}
+
+# ---- cumulative survival & CI
+cum_phi_point <- cumprod(pmin(pmax(phi_hat_int, 1e-6), 1-1e-6))
+cum_phi_draws <- apply(phi_draws_int, 2, cumprod)
+
+lcl <- apply(cum_phi_draws, 1, stats::quantile, probs = 0.025, na.rm = TRUE)
+ucl <- apply(cum_phi_draws, 1, stats::quantile, probs = 0.975, na.rm = TRUE)
+
+cum_surv <- tibble(
+  reach = factor(paste0("Reach ", seq_along(time_ord)),
+                 levels = paste0("Reach ", seq_along(time_ord))),
+  cum_surv = as.numeric(cum_phi_point),
+  lcl = as.numeric(lcl),
+  ucl = as.numeric(ucl)
+)
+
+# cum_surv has columns: reach (factor), cum_surv, lcl, ucl
+
+cum_surv$k <- seq_len(nrow(cum_surv))                 # numeric x for ribbon
+reach_labs <- paste0("Reach ", cum_surv$k)
+
+p_cum_phi <- ggplot(cum_surv, aes(x = k, y = cum_surv)) +
+  geom_ribbon(aes(ymin = lcl, ymax = ucl), fill = "grey70", alpha = 0.35) +
+  geom_line(color = "black", linewidth = 0.7) +
+  geom_point(color = "black", size = 2.2) +
+  scale_x_continuous(breaks = cum_surv$k, labels = reach_labs) +
+  coord_cartesian(ylim = c(0, 1)) +
+  labs(title = "Cumulative survival to each downstream reach (Group A)",
+       x = "Downstream endpoint", y = "Cumulative survival") +
+  theme_minimal(base_size = 13) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1),
+        panel.grid.minor = element_blank())
+
+print(p_cum_phi)
+#ggsave("GroupA_cumulative_survival_with_CI.png", p_cum_phi,
+ #      width = 8, height = 6, dpi = 300, bg = "white")
+
+
+
+```
+
+
+
+
+
+
+ulative survival to each downstream reach from your fitted CJS model, propagating uncertainty via a parametric (MVN) simulation on the model’s β coefficients. It works for your Group B best model (Φ(~time), p(~1)) and generally for any CJS model fitted with RMark.
+
+```{r}
+# ----------------------------
+# Cumulative survival (with CI)
+# ----------------------------
+# # ----------------------------
+# Cumulative survival (with CI)
+# ----------------------------
+# best  : fitted RMark "mark" object (e.g., bestB)
+# ddl   : the design data list used for that model (e.g., cp_groupB.ddl)
+# n_sim : number of parametric draws for uncertainty propagation
+cum_survival_with_ci <- function(best, ddl, n_sim = 10000, seed = 42) {
+  stopifnot(inherits(best, "mark"))
+  set.seed(seed)
+
+  # --- Design data (Phi) and model matrix
+  form_phi <- best$model.parameters$Phi$formula
+  dd_phi   <- if (!is.null(best$design.data$Phi)) best$design.data$Phi else ddl$Phi
+
+  # Ensure 'time' exists in dd_phi; if it's a factor with non-numeric levels
+  # we'll convert below when we order by time.
+  X_phi <- model.matrix(form_phi, data = dd_phi)
+
+  # --- Beta estimates and VCV for the Phi block only
+  be      <- best$results$beta
+  rn_beta <- rownames(be)
+  phi_idx <- grepl("^Phi:", rn_beta)
+
+  beta_hat <- be$estimate[phi_idx]
+  V        <- best$results$beta.vcv
+  V_phi    <- V[phi_idx, phi_idx, drop = FALSE]
+
+  # Sanity checks
+  stopifnot(ncol(X_phi) == length(beta_hat))
+  stopifnot(all(dim(V_phi) == length(beta_hat)))
+
+  # --- Point estimates of interval Φ on real scale
+  eta_hat <- as.vector(X_phi %*% beta_hat)
+  phi_hat <- plogis(eta_hat)
+
+  # Respect fixed design rows if present
+  if ("fix" %in% names(dd_phi) && any(!is.na(dd_phi$fix))) {
+    fixed_rows <- which(!is.na(dd_phi$fix))
+    phi_hat[fixed_rows] <- dd_phi$fix[fixed_rows]
+  }
+
+  # --- Create a numeric time index and reduce to one Φ per interval
+  time_num <- suppressWarnings(as.numeric(as.character(dd_phi$time)))
+  if (all(is.na(time_num))) time_num <- seq_len(nrow(dd_phi))
+
+  ord              <- order(time_num)
+  unique_time_ord  <- !duplicated(time_num[ord])
+  phi_hat_ord      <- phi_hat[ord][unique_time_ord]
+  time_ord         <- sort(unique(time_num))
+
+  # --- Uncertainty propagation: β ~ MVN(beta_hat, V_phi)
+  if (!requireNamespace("MASS", quietly = TRUE)) {
+    stop("Package 'MASS' is required. Install with install.packages('MASS').")
+  }
+  beta_draws <- MASS::mvrnorm(n = n_sim, mu = beta_hat, Sigma = V_phi)
+
+  # Map to Φ for each design row -> [n_rows x n_sim]
+  eta_draws <- X_phi %*% t(beta_draws)
+  phi_draws <- plogis(eta_draws)
+
+  # Apply fixed rows, if any
+  if ("fix" %in% names(dd_phi) && any(!is.na(dd_phi$fix))) {
+    fixed_rows <- which(!is.na(dd_phi$fix))
+    if (length(fixed_rows)) {
+      phi_draws[fixed_rows, ] <- matrix(dd_phi$fix[fixed_rows],
+                                        nrow = length(fixed_rows), ncol = n_sim)
+    }
+  }
+
+  # Reduce to one Φ per interval in time order -> [n_intervals x n_sim]
+  phi_draws_ord <- phi_draws[ord, , drop = FALSE]
+  phi_draws_int <- phi_draws_ord[unique_time_ord, , drop = FALSE]
+
+  # --- Cumulative survival to each downstream point
+  cum_phi_point <- cumprod(phi_hat_ord)                 # point estimate
+  cum_phi_draws <- apply(phi_draws_int, 2, cumprod)     # sims (matrix)
+
+  # 95% CIs from simulations
+  lcl <- apply(cum_phi_draws, 1, stats::quantile, probs = 0.025, na.rm = TRUE)
+  ucl <- apply(cum_phi_draws, 1, stats::quantile, probs = 0.975, na.rm = TRUE)
+
+  data.frame(
+    to_reach    = paste0("Reach ", time_ord),
+    cum_surv    = as.numeric(cum_phi_point),
+    lcl         = as.numeric(lcl),
+    ucl         = as.numeric(ucl),
+    n_intervals = seq_along(time_ord),
+    row.names   = NULL
+  )
+}
+
+
+```
+
+What you’ll get: a table (and plot) where each row is “survival from release up to Reach k,” equal to the product of interval Φ’s up to that point, with 95% CIs that correctly reflect the model’s parameter uncertainty and covariance.
+
+```{r}
+# Pick best model from your marklist by minimum AICc
+aic_each <- sapply(cp_groupA.results, function(m) if (inherits(m, "mark")) m$results$AICc else Inf)
+best_idx <- which.min(aic_each)
+bestB    <- cp_groupA.results[[best_idx]]
+
+# Compute cumulative survival with propagated CI
+cumB <- cum_survival_with_ci(bestB, ddl = cp_groupB.ddl, n_sim = 10000)
+print(cumB)
+
+# Quick plot
+library(ggplot2)
+ggplot(cumB, aes(x = n_intervals, y = cum_surv)) +
+  geom_ribbon(aes(ymin = lcl, ymax = ucl), alpha = 0.18) +
+  geom_line() +
+  geom_point() +
+  scale_x_continuous(breaks = cumB$n_intervals, labels = cumB$to_reach) +
+  labs(title = "Cumulative survival to each downstream reach (Group B)",
+       x = "Downstream endpoint", y = "Cumulative survival") +
+  theme_minimal(base_size = 13) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+
+
+library(dplyr)
+library(ggplot2)
+
+## -- best model already chosen and cumB already computed --
+## cumB has: n_intervals, to_reach, cum_surv, lcl, ucl
+
+## Rebuild raw detection counts from capture histories (exclude release column)
+ch_vec   <- as.character(cp_groupB$ch)
+ch_split <- strsplit(ch_vec, "", fixed = TRUE)
+L <- unique(sapply(ch_split, length)); stopifnot(length(L) == 1)
+ch_mat0 <- do.call(rbind, ch_split)
+ch_mat0[ch_mat0 == "."] <- "0"                # treat '.' as 0
+X <- apply(ch_mat0, 2, function(z) as.integer(z == "1"))
+
+Tocc   <- ncol(X)                             # total occasions (incl. release at col 1)
+N0     <- nrow(X)                             # number released (all rows)
+counts <- colSums(X[, -1, drop = FALSE])      # detections at sites t=2..T
+
+counts_df <- data.frame(
+  n_intervals = seq_len(Tocc - 1),            # reach index 1..K
+  count       = as.numeric(counts),
+  prop        = as.numeric(counts) / N0       # proportion of released fish detected
+)
+
+## Join counts to cumulative-survival table
+plot_df <- cumB %>%
+  left_join(counts_df, by = "n_intervals")
+
+## Plot: CJS cumulative survival + raw detection PROPORTIONS (same y axis)
+ggplot(plot_df, aes(x = n_intervals)) +
+  geom_ribbon(aes(ymin = lcl, ymax = ucl), fill = "grey70", alpha = 0.30) +
+  geom_line(aes(y = cum_surv), color = "black") +
+  geom_point(aes(y = cum_surv), color = "black", size = 2.2) +
+  # raw detections as proportion of releases; colored by absolute count
+  geom_point(aes(y = prop, color = count), size = 3, alpha = 0.95) +
+  # (optional) show the count next to each raw point
+  geom_text(aes(y = prop, label = count), nudge_y = 0.04, size = 3.4) +
+  scale_color_viridis_c(name = "Raw detections", option = "C", end = 0.95) +
+  scale_y_continuous(limits = c(0, 1),
+                     name = "Cumulative survival (CJS) / Raw detection proportion") +
+  scale_x_continuous(breaks = plot_df$n_intervals, labels = plot_df$to_reach) +
+  labs(title = "Cumulative survival to each downstream reach (Group B)",
+       x = "Downstream endpoint") +
+  theme_minimal(base_size = 13) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1),
+        legend.position = "right")
+
+## Quick check printed to console
+N0
+counts_df
+
+```
+
+#binary data plot with cumulative survival 
+
+```{r}
+
+
+library(dplyr)
+library(ggplot2)
+
+# ---------- Helper: cumulative survival with CI ----------
+cum_survival_with_ci <- function(best, ddl, n_sim = 10000, seed = 42) {
+  stopifnot(inherits(best, "mark"))
+  set.seed(seed)
+
+  dd_phi <- if (!is.null(best$design.data$Phi)) best$design.data$Phi else ddl$Phi
+  form_phi <- best$model.parameters$Phi$formula
+
+  X_phi <- model.matrix(form_phi, data = dd_phi)
+
+  be      <- best$results$beta
+  rn_beta <- rownames(be)
+  phi_idx <- grepl("^Phi:", rn_beta)
+
+  beta_hat <- be$estimate[phi_idx]
+  V        <- best$results$beta.vcv
+  V_phi    <- V[phi_idx, phi_idx, drop = FALSE]
+
+  stopifnot(ncol(X_phi) == length(beta_hat))
+  stopifnot(all(dim(V_phi) == length(beta_hat)))
+
+  eta_hat <- as.vector(X_phi %*% beta_hat)
+  phi_hat <- plogis(eta_hat)
+
+  if ("fix" %in% names(dd_phi) && any(!is.na(dd_phi$fix))) {
+    phi_hat[!is.na(dd_phi$fix)] <- dd_phi$fix[!is.na(dd_phi$fix)]
+  }
+
+  time_num <- suppressWarnings(as.numeric(as.character(dd_phi$time)))
+  if (all(is.na(time_num))) time_num <- seq_len(nrow(dd_phi))
+  ord  <- order(time_num)
+  uniq <- !duplicated(time_num[ord])
+
+  phi_hat_int <- phi_hat[ord][uniq]
+  time_ord    <- sort(unique(time_num))
+
+  if (!requireNamespace("MASS", quietly = TRUE)) stop("Install MASS")
+  beta_draws <- MASS::mvrnorm(n = n_sim, mu = beta_hat, Sigma = V_phi)
+  eta_draws  <- X_phi %*% t(beta_draws)
+  phi_draws  <- plogis(eta_draws)
+
+  if ("fix" %in% names(dd_phi) && any(!is.na(dd_phi$fix))) {
+    fixed_rows <- which(!is.na(dd_phi$fix))
+    if (length(fixed_rows)) {
+      phi_draws[fixed_rows, ] <- matrix(dd_phi$fix[fixed_rows],
+                                        nrow = length(fixed_rows),
+                                        ncol = n_sim)
+    }
+  }
+  phi_draws_int <- phi_draws[ord, , drop = FALSE][uniq, , drop = FALSE]
+
+  cum_point <- cumprod(phi_hat_int)
+  cum_draws <- apply(phi_draws_int, 2, cumprod)
+
+  lcl <- apply(cum_draws, 1, quantile, probs = 0.025, na.rm = TRUE)
+  ucl <- apply(cum_draws, 1, quantile, probs = 0.975, na.rm = TRUE)
+
+  data.frame(reach = time_ord, cum_surv = cum_point, lcl = lcl, ucl = ucl,
+             n_intervals = time_ord, row.names = NULL)
+}
+
+# ---------- 1) Best Group A model ----------
+aic_each <- sapply(cp_groupA.results, function(m) if (inherits(m, "mark")) m$results$AICc else Inf)
+best_idx <- which.min(aic_each)
+bestA    <- cp_groupA.results[[best_idx]]
+
+message("Best model: Phi = ", deparse(bestA$model.parameters$Phi$formula),
+        " | p = ", deparse(bestA$model.parameters$p$formula))
+
+# ---------- 2) Cumulative survival (add Release=0) ----------
+cumA <- cum_survival_with_ci(bestA, ddl = cp_groupA.ddl, n_sim = 10000)
+
+cum_plot <- bind_rows(
+  data.frame(reach = 0L, cum_surv = 1, lcl = 1, ucl = 1, n_intervals = 0L),
+  cumA[, c("reach","cum_surv","lcl","ucl","n_intervals")]
+)
+
+# Define the occasions in order for Group B
+site_names_A <- c("Release", "Site 1", "Site 2", "Site 3", "Site 4")
+
+K <- length(site_names_A) - 1L          # number of intervals after Release
+x_breaks <- 0:K                          # 0 = Release, then 1..K
+x_labels <- site_names_A                 # labels to show at those breaks
+
+
+# ---------- 3) Raw detections (binary) ----------
+ch_vec  <- as.character(cp_groupA$ch)
+ch_splt <- strsplit(ch_vec, "", fixed = TRUE)
+L       <- unique(sapply(ch_splt, length)); stopifnot(length(L) == 1)
+mat     <- do.call(rbind, ch_splt)
+mat[mat == "."] <- "0"
+bin     <- (mat == "1") * 1L
+
+ids <- if ("tag_number" %in% names(cp_groupA)) cp_groupA$tag_number else seq_len(nrow(bin))
+
+# detections t=2..L -> reach = t-1
+det_long <- do.call(rbind, lapply(2:L, function(col)
+  data.frame(id = ids, reach = col - 1L, detected = bin[, col], row.names = NULL)))
+
+# add Release row (all 1)
+det_long <- bind_rows(
+  data.frame(id = ids, reach = 0L, detected = 1L),
+  det_long
+)
+
+
+
+# ---------- 4) Keep only *estimable* occasions (filter by DDL p$fix) ----------
+p_tbl <- cp_groupA.ddl$p
+
+# Make column names unique/safe
+if (anyDuplicated(names(p_tbl))) names(p_tbl) <- make.unique(names(p_tbl))
+
+# Find a 'time' column robustly
+time_candidates <- names(p_tbl)[tolower(names(p_tbl)) == "time" |
+                                grepl("^time", names(p_tbl), ignore.case = TRUE)]
+if (length(time_candidates) == 0) {
+  stop("Couldn't find a 'time' column in cp_groupA.ddl$p. Names are: ",
+       paste(names(p_tbl), collapse = ", "))
+}
+time_col <- time_candidates[1]
+
+# Ensure a 'fix' column exists; if not, create all-NA (meaning estimable)
+fix_candidates <- names(p_tbl)[tolower(names(p_tbl)) == "fix" |
+                               grepl("^fix", names(p_tbl), ignore.case = TRUE)]
+if (length(fix_candidates) == 0) {
+  p_tbl$fix <- NA_real_
+  fix_col <- "fix"
+} else {
+  fix_col <- fix_candidates[1]
+}
+
+# Map to reach index and reduce to one row per reach
+p_tbl$reach <- suppressWarnings(as.numeric(as.character(p_tbl[[time_col]])) - 1L)
+ddl_p_reach <- p_tbl[, c("reach", fix_col)]
+names(ddl_p_reach)[2] <- "fix"
+ddl_p_reach <- ddl_p_reach |>
+  dplyr::group_by(reach) |>
+  dplyr::summarise(fix = if (all(is.na(fix))) NA_real_ else first(fix), .groups = "drop")
+
+# Join to raw detections and keep Release (reach==0) or estimable reaches
+det_long_clean <- det_long |>
+  dplyr::left_join(ddl_p_reach, by = "reach") |>
+  dplyr::filter(reach == 0L | is.na(fix)) |>
+  dplyr::select(-fix)
+
+
+
+# ---------- 5) Plot ----------
+cumsurvA <- ggplot() +
+  # CI band
+  geom_ribbon(
+    data = cum_plot %>% dplyr::filter(reach > 0),
+    aes(x = reach, ymin = lcl, ymax = ucl),
+    fill = "grey70", alpha = 0.30
+  ) +
+  # ⬇️ put jitter BEFORE line/points so black is on top
+  geom_jitter(
+    data = det_long_clean,
+    aes(x = reach, y = detected, color = factor(detected)),
+    width = 0.2, height = 0.05, alpha = 0.2, size = 1.5
+  ) +
+  # line and black dots on top
+  geom_line(
+    data = cum_plot,
+    aes(x = reach, y = cum_surv),
+    linewidth = 0.9, color = "black"
+  ) +
+  geom_point(
+    data = cum_plot,
+    aes(x = reach, y = cum_surv),
+    shape = 15, size = 2.4, color = "black"
+  ) +
+  scale_color_manual(
+    name   = "Raw Detections (per fish)",
+    values = c("0" = "#2ECC71", "1" = "#FF1493"),
+    labels = c("Not detected (0)", "Detected (1)")
+  ) +
+  scale_x_continuous(breaks = x_breaks, labels = x_labels) +
+  scale_y_continuous(limits = c(-0.06, 1.05), name = "Cumulative Survival") +
+  labs(
+    title = "Group A — cumulative survival with raw binary detections",
+    x = "Detection Sites"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1),
+        legend.position = "right")
+
+cumsurvA
+
+
+#don't need to save everytime, only when you need to mofidy something. 
+
+ggsave("Group A — cumulative survival with raw binary detections.png", cumsurvA, width = 7, height = 4, dpi = 300, units = "in", bg = "white")
+
+```
