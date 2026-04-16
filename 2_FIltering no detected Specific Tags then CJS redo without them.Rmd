@@ -1,0 +1,895 @@
+---
+title: "2_FIltering Specific Tags then CJS"
+author: "Selena Carl"
+date: "2026-04-15"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+In this script we are filtering out specific tags that were not detected at all, and we believe it is due to a program error from ATS that were the ones with potential to shut off when in close proximity to one another.
+They were in the DFO listed tag trays, for a total of 135 of them. 
+In our initial analysis, we found 110 tags were not detected at all. I am trying to see if these tags are the ones from the DFO tag trays. 
+
+So we wanting to see if these tags are all from the DFO tags and what the proportion is, then remove those tags from the overall capture histories and re-run the CJS analysis to determine if the proportions change. 
+
+
+Load your libraries and packages: 
+```{r}
+library(dplyr)
+library(readr)
+library(data.table)
+library(lubridate)
+
+library(tidyverse)
+
+
+library(RMark)
+```
+
+
+```{r}
+dat <- fread("P__Ultimate_Grandmaster_Mobile_Stationary_Riv_Oso_Vas.csv")
+
+```
+
+
+
+#we are taking the code from the 3_ Dead Tags Investigation Script and inputting it here to get the codes that were not detected: 
+
+```{r}
+
+#1) last detection per tag:
+# df = your detections dataframe
+
+dat <- dat %>%
+  mutate(date_time = ymd_hms(date_time, tz = "UTC"))  # adjust tz if needed
+  
+
+#so now we want the tag code list 
+
+# 0) read tag list and rename hex_code -> tag_code
+tags <- read.csv("2024 JSATS Tag List May24_2024.csv") %>%
+  rename(tag_code = Full_ID) %>%
+  transmute(tag_code = as.character(tag_code)) %>%
+  distinct(tag_code)
+
+# 1) clean detections
+dat <- dat %>%
+  mutate(
+    tag_code  = as.character(tag_code),
+    date_time = ymd_hms(date_time, tz = "UTC")
+  )
+
+# 2) last STATIONARY detection per tag
+last_stationary <- dat %>%
+  arrange(tag_code, date_time) %>%
+  group_by(tag_code, group) %>%
+  slice_tail(n = 1) %>%
+  ungroup() %>%
+  transmute(
+    tag_code, group,
+    last_dt = date_time,
+    last_receiver_id = receiver_id,
+    last_site = detection_site,
+    last_location = location
+  )
+#this gives us one row per fish with it's last detection and where. 
+
+
+# 3) tags detected anywhere
+detected_any <- dat %>%
+  distinct(tag_code) %>%
+  mutate(detected_any = TRUE)
+
+
+# 4) assign final fate using tag list as denominator
+final_fate <- tags %>%
+  left_join(detected_any, by = "tag_code") %>%
+  left_join(last_stationary, by = "tag_code") %>%
+  mutate(
+    final_fate = case_when(
+      is.na(detected_any) ~ "not detected",
+      is.na(last_dt)      ~ "At release",
+      TRUE                ~ last_location   # or last_site if preferred
+    )
+  )
+
+# 5) summary tables
+final_fate %>%
+  count(final_fate) %>%
+  arrange(desc(n))
+
+# #    final_fate   n
+# 1        River 222
+# 2       Vaseux 137
+# 3 not detected 110
+# 4      Osoyoos  78
+```
+
+So now that we have our number of 110 undetected tags, let's see about wether they match with those from the tag list: 
+
+```{r}
+library(dplyr)
+library(readr)
+
+# read full tag list with tray info
+tag_list <- read.csv("2024 JSATS Tag List May24_2024.csv") %>%
+  mutate(
+    tag_code = as.character(Full_ID),
+    Group = as.character(Group),
+    TagTray = as.character(TagTray)
+  )
+
+# extract the undetected tags from your final fate table
+not_detected_tags <- final_fate %>%
+  filter(final_fate == "not detected") %>%
+  select(tag_code)
+
+# match undetected tags back to the tag list
+not_detected_joined <- not_detected_tags %>%
+  left_join(tag_list %>% select(tag_code, Group, HexCode, TagTray, TagNumber),
+            by = "tag_code") %>%
+  mutate(
+    dfo_tray = grepl("^DFO", TagTray)
+  )
+
+
+# look at counts
+not_detected_joined %>%
+  count(TagTray, sort = TRUE)
+
+#TagTray    n 
+#DFO20383  	47			
+#ONA225     36			
+#DFO20382	  24			
+#ONA188	    3	
+
+#so now we are seeing that not all of them are from the DFO tags, but the majority are. 
+
+not_detected_joined %>%
+  count(dfo_tray)
+
+#<lgl> n <int>
+#FALSE	39	--> 39 are not in the dfo trag		
+#TRUE	71	 --> 71 were from a dfo tray. 
+
+
+not_detected_joined %>%
+  count(Group, dfo_tray)
+
+
+#Group    dfo_tray   n
+#A        	FALSE	3		- so basically, 3 tags that weren't detected from group a weren't in dfo tray
+#A        	TRUE	24		- 24 tags that weren'y detected are from dfo tray in group a
+#B          FALSE	36		- 36 tags that weren't detetcted from group b weren't in dfo tray 
+#B	        TRUE	47	 - 47 tags that weren't detected in group b were in dfo tray. 
+
+
+
+# optional: proportion of undetected tags that were from DFO trays
+not_detected_joined %>%
+  summarise(
+    n_not_detected = n(),
+    n_dfo = sum(dfo_tray, na.rm = TRUE),
+    prop_dfo = n_dfo / n_not_detected
+  )
+
+# 65% of the tags that weren't detetcted were from the dfo tay trags 
+# but 71 out of the total 136 from teh potential issue ones = 52% of them didn't work.
+#71/136 *100 #= 52.20588 %
+
+# save full table for checking
+write.csv(not_detected_joined,
+          "not_detected_tags_with_trays.csv",
+          row.names = FALSE)
+```
+
+OPtional: this will tell you wether undetected tagsa re disproportionately from the DFO trays, instead of just showing the overlap, we do know what the proportion is, but good checking step. 
+
+
+```{r}
+# make a tag-level table for all tags with detected / not detected and tray source
+tag_detection_status <- tag_list %>%
+  select(tag_code, Group, TagTray, TagNumber) %>%
+  left_join(
+    final_fate %>%
+      mutate(not_detected = final_fate == "not detected") %>%
+      select(tag_code, not_detected),
+    by = "tag_code"
+  ) %>%
+  mutate(
+    not_detected = ifelse(is.na(not_detected), FALSE, not_detected),
+    tray_source = ifelse(grepl("^DFO", TagTray), "DFO", "ONA")
+  )
+
+# contingency table
+table(tag_detection_status$tray_source, tag_detection_status$not_detected)
+
+#tray   FALSE TRUE
+ # DFO    64   71
+  #ONA   373   39
+
+
+# chi-square test
+chisq.test(table(tag_detection_status$tray_source, tag_detection_status$not_detected))
+
+
+#	Pearson's Chi-squared test with Yates' continuity correction
+
+#data:  table(tag_detection_status$tray_source, tag_detection_status$not_detected)
+#X-squared = 115.05, df = 1, p-value < 2.2e-16
+
+#There is an extremely strong association between tag tray source and whether a tag was detected.
+#Tags from the DFO trays with the older version are far more likely to be undetected than expected by chance.
+#so the tags not being detected are likely a systematic tag failure, which is linked to the version of the tag. 
+
+
+
+# or fisher's exact if needed
+fisher.test(table(tag_detection_status$tray_source, tag_detection_status$not_detected))
+#data:  table(tag_detection_status$tray_source, tag_detection_status$not_detected)
+#p-value < 2.2e-16
+#alternative hypothesis: true odds ratio is not equal to 1
+#95 percent confidence interval:
+# 0.05714117 0.15525128
+#sample estimates:
+#odds ratio 
+#0.09482209 
+
+
+```
+
+
+#so now we know the tags that weren't detected and 65% of them are the tags from the dfo trays, so maybe the other tags with the newer version just stopped working as well?? possible. 
+
+#so we can move on to removing those tags from the analysis:
+
+#we can uplaod the capture history file now. 
+# let's do group A first. we are taking the information from teh CJS_GroupAsites1to4 file : 
+```{r}
+#when you start fresh, you want to remove/ clean up your environment. 
+
+
+caphist_A <- read.csv(file.choose()) %>%
+  mutate(
+    tag_number = as.numeric(tag_number),
+    group = as.character(group),
+    ch = as.character(ch))
+  #caphista_1to4
+  #we ar epicking the full one as this data file has only the reach 1 --> 4 on it.
+  #picked cathist1to4 # for the combined mobile and autonomous. 
+
+str(caphist_A)
+
+view(caphist_A) # we have tag number, ch and group.
+#table(cp_groupA)
+
+```
+
+
+# now we have our capture history, and we need to remove the undetected group a tags. 
+
+
+
+
+#filtering stpe here: 
+
+```{r}
+
+library(dplyr)
+
+# 1) read tag list so we can link tag_code -> tag_number -> Group
+tag_list <- read.csv("2024 JSATS Tag List May24_2024.csv") %>%
+  mutate(
+    tag_code   = as.character(Full_ID),
+    Group      = as.character(Group),
+    tag_number = as.numeric(TagNumber)
+  )
+
+# 2) get all undetected Group A tag numbers
+remove_tag_numbers_A <- final_fate %>%
+  filter(final_fate == "not detected") %>%
+  select(tag_code) %>%
+  left_join(
+    tag_list %>% select(tag_code, Group, tag_number),
+    by = "tag_code"
+  ) %>%
+  filter(Group == "A") %>%
+  pull(tag_number) %>%
+  unique()
+
+remove_tag_numbers_A
+length(remove_tag_numbers_A)  # it says 27, as we are removing all of them, not jsut the DFO ones, but make sure it matches to above. 
+
+
+# 3) remove all undetected Group A tags
+caphist_A_filtered <- caphist_A %>%
+  filter(!tag_number %in% remove_tag_numbers_A)
+
+# 4) checks
+nrow(caphist_A) # says 273
+nrow(caphist_A_filtered) # now it's 246. 
+
+removed_A <- caphist_A %>%
+  filter(tag_number %in% remove_tag_numbers_A)
+
+removed_A
+nrow(removed_A) #shows all 27 tags that were removed and their capture hsitories so we can go back and review and make sure theu have no subsequent detections. 
+
+# 5) save filtered file
+write.csv(caphist_A_filtered,
+          "caphista_1to4_all_undetected_removed.csv",
+          row.names = FALSE)
+```
+
+
+
+#alright, now that we've filtered it out, we can start with the cjs analysis. 
+
+
+
+
+```{r}
+
+#*********format data in capture history file***************************
+
+
+
+### VERY IMPORTANT ch column needs to be coded as a character value.
+caphist_A_filtered$ch = as.character(caphist_A_filtered$ch)
+
+str(caphist_A_filtered) #use to check structure of the data frame
+
+
+# if there are any grouping variables, they have to be factors, but in my case here I don't have any.
+#grouping variables have to be factors
+#Capture_hist_2024_points$group <- factor(Capture_hist_2024_points$group,
+#                                   levels = c("A", "B"),
+ #                                  labels = c("A", "B"))
+
+```
+
+
+
+
+#*************set design data and process data for mark-recapture models ******************************```
+```{r}
+
+# RMark operates using design data and process data to link each individual to its capture history for use in MARK
+
+cp_groupA.proc <- process.data(caphist_A_filtered,
+                              #groups = "group",#adjust based on what groups you want to see survival for, don't have grouping factor here though. 
+                              model = "CJS",
+                              begin.time = 1)
+
+cp_groupA.ddl <- make.design.data(cp_groupA.proc)
+
+
+
+```
+
+
+#*************define phi (survival) and p (detection probability) for different model runs ******************************```
+# Parameter formulas (analogues of Phi.route/week/etc.)
+# ===========================
+
+```{r}
+
+# constant survival and p
+#Phi.const <- list(formula = ~1) # removing (oct 16)
+p.const_A <- list(formula = ~1)
+
+
+# time-varying survival and p
+Phi.time_A <- list(formula = ~time) # sets survival to vary with time (or detection site, in our case)
+p.time_A <- list(formula = ~time) # sets detection to vary with time (or detection site, in our case) 
+
+
+# In the intiial dataset,we don't have group effects, so can comment out all the group stuff. 
+
+#survival and p vary by group
+#Phi.group=list(formula=~group)
+#p.group=list(formula=~group)
+
+# additive time + group
+#Phi.tg    <- list(formula = ~time + group)   
+#p.tg      <- list(formula = ~time + group)
+
+
+#varies by time differently for each group # interaction formula
+#Phi.t_rel <- list(formula = ~ time * group)  # Φ 
+#p.t_rel   <- list(formula = ~ time * group)  # p varies by time differently for each group, interaction formula
+
+# remove any group/interaction formulas so create.model.list won't see them
+#for (obj in c("Phi.group","p.group","Phi.tg","p.tg","Phi.t_rel","p.t_rel")) {
+#  if (exists(obj, inherits = TRUE)) rm(list = obj, inherits = TRUE)
+#}
+
+```
+
+
+
+
+#************Create a list of CJS models and run them in all configurations******************
+
+```{r}
+##**run all possible models and get aic and best model*: 
+# : wrapper & model selection table (running all the models together)
+cp_groupA.list <- create.model.list("CJS")
+
+cp_groupA.results <- mark.wrapper(cp_groupA.list,
+                                 data = cp_groupA.proc, ddl=cp_groupA.ddl, delete = FALSE)
+
+
+
+
+# AIC table:
+cp_groupA.results                      # prints nicely
+
+
+ 
+ 
+#model               npar    AICc       DeltaAICc weight Deviance
+
+#1	Phi(~time)p(~1)    	5	   644.9808	0.000000	0.93720172	11.28596# this was the best supported model  - Survival varies among intervals, while detection remains constant. (high support)
+#2	Phi(~time)p(~time)	8	   650.3868	5.405942	0.06279828	10.51121
+# rows
+
+
+
+```
+
+
+#Now we have the aprameters, we can make the plots. 
+```{r}
+# =========================
+# Plot best model: Phi(~time)p(~1)
+# =========================
+# # =========================
+## =========================
+
+# =========================
+library(RMark)
+library(dplyr)
+library(ggplot2)
+
+# 1) Pick the best model from the mark.wrapper() results
+tabA      <- cp_groupA.results$model.table
+best_run  <- as.integer(rownames(tabA)[which.min(tabA$AICc)])
+best      <- cp_groupA.results[[best_run]]   # fitted 'mark' object
+
+cat("Picked model run:", best_run, "\n")
+cat("Phi formula:", deparse(best$model.parameters$Phi$formula), "\n")
+cat("p   formula:", deparse(best$model.parameters$p$formula),  "\n")
+
+# 2) Pull real-parameter estimates and parse the 't#' index from row names
+reals <- best$results$real
+rn    <- rownames(reals) # this shows us the row names for the reals bit above, which includes the p time 2 stuff
+
+# --- Φ (interval survival): rows look like "... t1", "... t2", ..., one less than p occasions
+# --- pull real table / rownames
+reals <- best$results$real
+rn    <- rownames(reals)
+
+# ---------- Φ (interval survival): use t index 1..4, label as the "ending" detection site 4..7
+phi_idx <- grepl("^Phi\\b", rn)
+phi <- data.frame(
+  t         = as.integer(sub(".* t(\\d+).*", "\\1", rn[phi_idx])),
+  estimate  = as.numeric(reals[phi_idx, "estimate"]),
+  lcl       = as.numeric(reals[phi_idx, "lcl"]),
+  ucl       = as.numeric(reals[phi_idx, "ucl"]),
+  parameter = "Phi",
+  check.names = FALSE
+) |>
+  dplyr::filter(!is.na(t)) |>
+  dplyr::arrange(t) |>
+  dplyr::group_by(t) |>
+  dplyr::summarise(
+    estimate  = dplyr::first(estimate),
+    lcl       = dplyr::first(lcl),
+    ucl       = dplyr::first(ucl),
+    parameter = dplyr::first(parameter),
+    .groups   = "drop"
+  )
+
+# map t = 1..4 to detection sites 1...4
+phi_site_labels <- c("1","2","3","4")
+phi$det_site <- factor(phi_site_labels[phi$t], levels = phi_site_labels)
+
+# ---------- p (detection): use the RAW t index (no -1), keep t2..t5, label as sites 1-->4
+# ---------- p is constant (p ~ 1): replicate the same estimate at all sites ----------
+# Grab the first p row from the real-parameter table
+p_rows <- grepl("^p\\b", rn)
+stopifnot(any(p_rows))  # sanity check
+
+p_first <- best$results$real[p_rows, c("estimate","lcl","ucl")][1, , drop = FALSE]
+
+# build one row per detection site (1..4), all with the same p and CI
+p_site_labels <- c("1","2","3","4")
+p <- data.frame(
+  det_site = factor(p_site_labels, levels = p_site_labels),
+  estimate = rep(p_first$estimate, length(p_site_labels)),
+  lcl      = rep(p_first$lcl,      length(p_site_labels)),
+  ucl      = rep(p_first$ucl,      length(p_site_labels)),
+  parameter = "p",
+  check.names = FALSE
+)
+
+
+# ---------- combine and plot (use det_site for x)
+plotdf <- dplyr::bind_rows(
+  dplyr::select(phi, parameter, det_site, estimate, lcl, ucl),
+  dplyr::select(p,   parameter, det_site, estimate, lcl, ucl)
+)
+
+ga<- ggplot2::ggplot(plotdf, ggplot2::aes(x = det_site, y = estimate)) +
+  ggplot2::geom_errorbar(ggplot2::aes(ymin = lcl, ymax = ucl), width = 0.18) +
+  ggplot2::geom_point(shape = 15, size = 2.7) +
+  ggplot2::scale_y_continuous(limits = c(0, 1)) +
+  ggplot2::labs(
+    title = "Group A — CJS estimates (best model: \u03A6~time, p~1)",
+    x = "Detection Sites",
+    y = "Estimate"
+  ) +
+  ggplot2::facet_wrap(~parameter, scales = "free_y") +
+  ggplot2::theme_minimal(base_size = 13)
+
+
+
+ga <- ga +
+  geom_hline(
+    data = p[1, ],  # one row with the p value
+    aes(yintercept = estimate),
+    linetype = "dashed", linewidth = 0.4, color = "grey40"
+  )
+
+print(ga)
+
+#don't need to save every time. so comment out when you have your plot and only bring in when you need to make an adjustment. 
+ggsave("Group A — CJS real-parameter estimates (best model).png", ga, width = 7, height = 4, dpi = 300, units = "in", bg = "white")
+
+
+
+
+
+#to pull exact numbers/ the table for the phi and p values: 
+
+#just take a look at the phi and p dataframes we made in order tomake the plot: 
+
+view(plotdf) # this shows us the exact values for the estimatese used. 
+```
+
+
+
+
+
+
+
+
+
+
+# so now we can repeat for Group b!!! Filtering, CJS and plot making: 
+
+
+```{r}
+
+
+caphist_b <- read.csv(file.choose()) %>%
+  mutate(
+    tag_number = as.numeric(tag_number),
+    group = as.character(group),
+    ch = as.character(ch))
+
+#Pick 4 to 8 for the combined mobile and autonomous. 
+# for the one with just the info for the autonomous ones: 
+# here we have just the release point, site 4, 5, 6, 7 and 8(none of the upper vaseux areas)
+
+  
+
+str(caphist_b)
+
+view(caphist_b) # we have tag number, ch and group.
+#table(caphist_b)
+
+```
+
+
+# now we have our capture history, and we need to remove the undetected group b tags. 
+
+
+#filtering stpe here: 
+
+```{r}
+
+library(dplyr)
+
+# 1) read tag list so we can link tag_code -> tag_number -> Group
+tag_list <- read.csv("2024 JSATS Tag List May24_2024.csv") %>%
+  mutate(
+    tag_code   = as.character(Full_ID),
+    Group      = as.character(Group),
+    tag_number = as.numeric(TagNumber)
+  )
+
+# 2) get all undetected Group A tag numbers
+remove_tag_numbers_b <- final_fate %>%
+  filter(final_fate == "not detected") %>%
+  select(tag_code) %>%
+  left_join(
+    tag_list %>% select(tag_code, Group, tag_number),
+    by = "tag_code"
+  ) %>%
+  filter(Group == "B") %>%
+  pull(tag_number) %>%
+  unique()
+
+remove_tag_numbers_b
+length(remove_tag_numbers_b)  # it says 83, as we are removing all of them, not jsut the DFO ones, but make sure it matches to above. 
+
+
+# 3) remove all undetected Group B tags
+caphist_B_filtered <- caphist_b %>%
+  filter(!tag_number %in% remove_tag_numbers_b)
+
+# 4) checks
+nrow(caphist_b) # says 274
+nrow(caphist_B_filtered) # now it's 191 
+
+removed_b <- caphist_b %>%
+  filter(tag_number %in% remove_tag_numbers_b)
+
+removed_b
+nrow(removed_b) #shows all 83 tags that were removed and their capture hsitories so we can go back and review and make sure theu have no subsequent detections. 
+
+# 5) save filtered file
+write.csv(caphist_B_filtered,
+          "caphistb_bottom_all_undetected_removed.csv",
+          row.names = FALSE)
+
+#good. 
+
+```
+
+#now onto the CJS:
+
+
+#*********format data in capture history file***************************
+
+```{r}
+
+### VERY IMPORTANT ch column needs to be coded as a character value.
+caphist_B_filtered$ch = as.character(caphist_B_filtered$ch)
+
+str(caphist_B_filtered) #use to check structure of the data frame
+
+
+# if there are any grouping variables, they have to be factors, but in my case here I don't have any.
+#grouping variables have to be factors
+#Capture_hist_2024_points$group <- factor(Capture_hist_2024_points$group,
+#                                   levels = c("A", "B"),
+ #                                  labels = c("A", "B"))
+
+```
+
+
+
+
+#*************set design data and process data for mark-recapture models ******************************```
+```{r}
+
+# RMark operates using design data and process data to link each individual to its capture history for use in MARK
+
+cp_groupB.proc <- process.data(caphist_B_filtered,
+                             # groups = "group",#adjust based on what groups you want to see survival for, but we don't have group effects here. 
+                              model = "CJS",
+                              begin.time = 1)
+
+cp_groupB.ddl <- make.design.data(cp_groupB.proc)
+
+
+
+```
+
+
+#*************define phi (survival) and p (detection probability) for different model runs ******************************```
+# Parameter formulas (analogues of Phi.route/week/etc.)
+# ===========================
+
+```{r}
+
+# constant survival and p
+#Phi.const <- list(formula = ~1) # remove constant survival, as we have the argument that this is biologically improbable. 
+p.const <- list(formula = ~1)
+
+
+# time-varying survival and p
+Phi.time <- list(formula = ~time) # sets survival to vary with time (or detection site, in our case)
+p.time <- list(formula = ~time) # sets detection to vary with time (or detection site, in our case) 
+
+
+# In the intiial dataset,we don't have group effects, so can comment out all the group stuff. 
+
+#survival and p vary by group
+#Phi.group=list(formula=~group)
+#p.group=list(formula=~group)
+
+# additive time + group
+#Phi.tg    <- list(formula = ~time + group)   
+#p.tg      <- list(formula = ~time + group)
+
+
+#varies by time differently for each group # interaction formula
+#Phi.t_rel <- list(formula = ~ time * group)  # Φ 
+#p.t_rel   <- list(formula = ~ time * group)  # p varies by time differently for each group, interaction formula
+
+# remove any group/interaction formulas so create.model.list won't see them
+#for (obj in c("Phi.group","p.group","Phi.tg","p.tg","Phi.t_rel","p.t_rel")) {
+#  if (exists(obj, inherits = TRUE)) rm(list = obj, inherits = TRUE)
+#}
+
+```
+
+
+
+
+#************Create a list of CJS models and run them in all configurations******************
+
+```{r}
+##**run all possible models and get aic and best model*: 
+# : wrapper & model selection table (running all the models together)
+cp_groupB.list <- create.model.list("CJS")
+
+cp_groupB.results <- mark.wrapper(cp_groupB.list,
+                                 data = cp_groupB.proc, ddl=cp_groupB.ddl, delete = FALSE)
+
+
+# AIC table:
+cp_groupB.results                      # prints nicely
+
+
+ 
+#        model          npar  AICc   DeltaAICc   weight      Deviance 
+
+#2	Phi(~time)p(~time)	10	518.5541	0.00000	1.0000          1.744223#Both survival and detection vary with time - preffered model!!!
+#1	Phi(~time)p(~1)   	6	574.9021	54.34802 5.18e-13         66.464  #Survival varies by interval (reach), detection is constant
+
+
+```
+
+
+*******************Plotting********************************
+
+#Now to plot our best mode
+
+
+```{r}
+# =========================
+# Plot best model: Phi(~time)p(~time)
+# =========================
+# # =========================
+## =========================
+# All reaches: plot best model ΦPhi(~time)p(~time)
+# =========================
+# Group B: plot best model Φ(~time) p(~time)
+# =========================
+library(RMark)
+library(dplyr)
+library(ggplot2)
+
+# 1) Pick the best model from the mark.wrapper() results
+tabB      <- cp_groupB.results$model.table
+best_run  <- as.integer(rownames(tabB)[which.min(tabB$AICc)])
+best      <- cp_groupB.results[[best_run]]   # fitted 'mark' object
+
+cat("Picked model run:", best_run, "\n")
+cat("Phi formula:", deparse(best$model.parameters$Phi$formula), "\n")
+cat("p   formula:", deparse(best$model.parameters$p$formula),  "\n")
+
+# 2) Pull real-parameter estimates and parse the 't#' index from row names
+reals <- best$results$real
+rn    <- rownames(reals) # this shows us the row names for the reals bit above, which includes the p time 2 stuff
+
+# --- Φ (interval survival): rows look like "... t1", "... t2", ..., one less than p occasions
+# --- pull real table / rownames
+reals <- best$results$real
+rn    <- rownames(reals)
+
+# ---------- Φ (interval survival): use t index 1..4, label as the "ending" detection site 4..7
+phi_idx <- grepl("^Phi\\b", rn)
+phi <- data.frame(
+  t         = as.integer(sub(".* t(\\d+).*", "\\1", rn[phi_idx])),
+  estimate  = as.numeric(reals[phi_idx, "estimate"]),
+  lcl       = as.numeric(reals[phi_idx, "lcl"]),
+  ucl       = as.numeric(reals[phi_idx, "ucl"]),
+  parameter = "Phi",
+  check.names = FALSE
+) |>
+  dplyr::filter(!is.na(t)) |>
+  dplyr::arrange(t) |>
+  dplyr::group_by(t) |>
+  dplyr::summarise(
+    estimate  = dplyr::first(estimate),
+    lcl       = dplyr::first(lcl),
+    ucl       = dplyr::first(ucl),
+    parameter = dplyr::first(parameter),
+    .groups   = "drop"
+  )
+
+# map t = 1..4 to detection sites 4..7
+phi_site_labels <- c("4","5","6","7","8")
+phi$det_site <- factor(phi_site_labels[phi$t], levels = phi_site_labels)
+
+# ---------- p (detection): use the RAW t index (no -1), keep t2..t5, label as sites 4..7
+p_idx <- grepl("^p\\b", rn)
+p <- data.frame(
+  t         = as.integer(sub(".* t(\\d+).*", "\\1", rn[p_idx])),
+  estimate  = as.numeric(reals[p_idx, "estimate"]),
+  lcl       = as.numeric(reals[p_idx, "lcl"]),
+  ucl       = as.numeric(reals[p_idx, "ucl"]),
+  parameter = "p",
+  check.names = FALSE
+) |>
+  dplyr::filter(!is.na(t) & t >= 2 & t <= 5) |>   # t2..t5
+  dplyr::arrange(t) |>
+  dplyr::group_by(t) |>
+  dplyr::summarise(
+    estimate  = dplyr::first(estimate),
+    lcl       = dplyr::first(lcl),
+    ucl       = dplyr::first(ucl),
+    parameter = dplyr::first(parameter),
+    .groups   = "drop"
+  )
+
+# map p t2..t5 to detection sites 4..8
+p_site_labels <- c("4","5","6","7","8")               # aligns with t-1
+p$det_site <- factor(p_site_labels[p$t - 1L], levels = p_site_labels)
+
+# ---------- combine and plot (use det_site for x)
+plotdf <- dplyr::bind_rows(
+  dplyr::select(phi, parameter, det_site, estimate, lcl, ucl),
+  dplyr::select(p,   parameter, det_site, estimate, lcl, ucl)
+)
+
+g<-ggplot2::ggplot(plotdf, ggplot2::aes(x = det_site, y = estimate)) +
+  ggplot2::geom_errorbar(ggplot2::aes(ymin = lcl, ymax = ucl), width = 0.18) +
+  ggplot2::geom_point(shape = 15, size = 2.7) +
+  ggplot2::scale_y_continuous(limits = c(0, 1)) +
+  ggplot2::labs(
+    title = "Group B — CJS estimates (best model: Phi~time, p~time)",
+    x = "Detection Sites",
+    y = "Estimate"
+  ) +
+  ggplot2::facet_wrap(~parameter, scales = "free_y") +
+  ggplot2::theme_minimal(base_size = 13)
+
+
+print(g)
+
+# If you only want the Φ panel, add:
+# g + facet_wrap(~parameter, scales = "free_y", nrow = 1) + 
+#   coord_cartesian(ylim = c(0,1)) + 
+#   facet_wrap(~parameter, scales="free_y") + 
+#   subset(plotdf, parameter=="Phi")
+
+
+#only save when you have stuff to modify. 
+ggsave("Group B — CJS real-parameter estimates.png", g, width = 7, height = 4, dpi = 300, units = "in", bg = "white")
+
+
+
+
+#to pull exact numbers/ the table for the phi and p values: 
+
+#just take a look at the phi and p dataframes we made in order tomake the plot: 
+
+view(plotdf) # this shows us the exact values for the estimatese used. 
+
+
+
+
+
+```
